@@ -28,6 +28,26 @@ PUBLIC_PAGES = {
     "signin.html", "snapshot.html", "terms.html", "write.html",
 }
 
+COMPANY_PARAMS = {
+    "agm.html": ("company",),
+    "buyback.html": ("c",),
+    "company.html": ("code", "c"),
+    "customs-lens.html": ("c", "code"),
+    "earnings.html": ("c",),
+    "facilities.html": ("code",),
+    "financials.html": ("c",),
+    "governance.html": ("c",),
+    "holdings.html": ("c",),
+    "ownership.html": ("c",),
+    "risks.html": ("c",),
+    "shorts.html": ("c",),
+    "stakes.html": ("c",),
+    "us-companies.html": ("t",),
+    "us-company.html": ("t",),
+    "us-pay.html": ("t",),
+    "us-stock.html": ("t",),
+}
+
 
 def applies(page):
     return (accounts.enabled() and accounts.allowed_emails() is None
@@ -35,7 +55,26 @@ def applies(page):
             and not seo._VERIFICATION.fullmatch(page))
 
 
-def _open_preview(cookie, page):
+def _preview_key(page, params):
+    names = COMPANY_PARAMS.get(page)
+    if not names:
+        return page
+    # URLSearchParams.get() on the page uses the first occurrence of each name.
+    candidates = (params.getlist(name) for name in names)
+    company = next((values[0] for values in candidates if values and values[0]), "")
+    company = company.strip().upper()
+    if names == ("t",):
+        company = company.replace(".", "-")
+        if page == "us-company.html" and re.fullmatch(r"(?:CIK:)?0*[0-9]{1,10}", company):
+            company = company.removeprefix("CIK:").lstrip("0") or "0"
+        elif not re.fullmatch(r"[A-Z][A-Z0-9-]{0,9}", company):
+            company = ""
+    elif not re.fullmatch(r"[0-9A-Z]{4}", company):
+        company = "8035" if page == "customs-lens.html" and not company else ""
+    return page + "?" + company
+
+
+def _open_preview(cookie, key, legacy_page=None):
     """Return (allowed, new cookie). A transaction shares the limit across tabs and servers."""
     path = accounts.DB_PATH.with_name("page-previews.sqlite")
     now = int(time.time())
@@ -53,15 +92,20 @@ def _open_preview(cookie, page):
             visitor = hashlib.sha256(cookie.encode()).hexdigest()
             conn.execute("DELETE FROM previews WHERE expires_at <= ?", (now,))
             conn.execute("INSERT INTO previews VALUES (?, ?, ?)",
-                         (visitor, json.dumps([page]), now + MAX_AGE))
+                         (visitor, json.dumps([key]), now + MAX_AGE))
             return True, cookie
 
         pages = json.loads(row[0])
-        if page in pages:
+        if key in pages:
             return True, None
-        if len(pages) >= LIMIT:
-            return False, None
-        pages.append(page)
+        if legacy_page in pages:
+            # Old entries only stored the dashboard. Its first visit under
+            # the new rules pins that existing slot to the requested page.
+            pages[pages.index(legacy_page)] = key
+        else:
+            if len(pages) >= LIMIT:
+                return False, None
+            pages.append(key)
         conn.execute("UPDATE previews SET pages = ? WHERE visitor = ?",
                      (json.dumps(pages), visitor))
         return True, None
@@ -74,8 +118,10 @@ def apply(page, scope, response):
         return response
     if accounts.session_is_live(request.cookies.get(accounts.COOKIE)):
         return response
+    key = _preview_key(page, request.query_params)
     try:
-        allowed, new_cookie = _open_preview(request.cookies.get(COOKIE), page)
+        allowed, new_cookie = _open_preview(request.cookies.get(COOKIE), key,
+                                            legacy_page=page if key != page else None)
     except sqlite3.Error:
         logging.getLogger(__name__).exception("Could not check data page previews")
         return response
@@ -87,6 +133,8 @@ def apply(page, scope, response):
         query = urlencode({"reason": "page-preview", "returnTo": target})
         return RedirectResponse("/signin.html?" + query, status_code=302,
                                 headers={"Cache-Control": PRIVATE})
+    if page == "company.html":
+        scope["plover_company_preview"] = True
     if new_cookie:
         response.set_cookie(COOKIE, new_cookie, max_age=MAX_AGE, httponly=True,
                             samesite="lax", secure=seo.is_https(request))

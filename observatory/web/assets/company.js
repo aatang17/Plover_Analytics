@@ -922,7 +922,16 @@ function renderProvenance() {
 /* ---- load ---- */
 
 function open(code) {
-  state.code = String(code || "").trim();
+  code = String(code || "").trim();
+  if (code.toUpperCase() !== state.code.toUpperCase() &&
+      document.querySelector('meta[name="plover-company-preview"]')) {
+    // The server checks a new company before this page loads its data.
+    const params = new URLSearchParams({ code: code });
+    if (state.basis !== "consolidated") params.set("basis", state.basis);
+    location.assign("?" + params.toString());
+    return;
+  }
+  state.code = code;
   state.fin = "pl";
   state.own = "register";
   STMT = {};

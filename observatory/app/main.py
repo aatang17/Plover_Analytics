@@ -150,6 +150,8 @@ class RevalidatedStatic(StaticFiles):
             original, os.path.basename(str(source_path)),
             canonical=seo.canonical_url(scope.get("path", "/"), query_string),
             query_string=query_string)
+        if scope.get("plover_company_preview"):
+            body = body.replace("</head>", '<meta name="plover-company-preview">\n</head>', 1)
         if body == original:
             return response
 
