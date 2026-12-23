@@ -300,7 +300,10 @@ response.
 - **Time on page** is reported by the page when it is hidden or closed, counting visible
   seconds only, capped at an hour, deduplicated per page view. Neither this nor the
   keep-alive stores anything on the reader's machine, so neither is behind the banner.
-- **People** is the strict figure, and the one to quote. Anything that does not call
+- **Engaged Readers** leads the page and is the one to quote: readers with one page visible
+  for `ENGAGED_SECONDS` (10) or more, by its closing report, or signed in. *All Readers* is
+  the wider count below it, which scrapers driving a real browser can pass (December 2026).
+- **All Readers** (once called People) is the browser-and-network test. Anything that does not call
   itself a bot is a *visit*; a *person* is a visit that also reported a reading time (only
   the page's script can send one, so a browser rendered it), from an address placed on a
   network, where that network is not a cloud, host or CDN (`HOSTING_MARKERS` in

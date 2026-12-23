@@ -1114,11 +1114,12 @@ function trafficTab(d, tab) {
 }
 
 function trafficOverview(d) {
-  // Every figure on this page is real readers only (app/visits.py
-  // _is_reader). "Readers" is the sum of each day's readers, not a headcount:
-  // the identifier rotates daily.
+  // Engaged Readers leads: All Readers passed the browser and network checks
+  // (app/visits.py _is_reader), which a scraper driving a browser can do too.
+  // Both are the sum of each day, not a headcount: the identifier rotates daily.
   var kpis =
-    kpi(fmtCount(d.visitors), "Readers", "") +
+    kpi(fmtCount(d.engaged), "Engaged Readers", "") +
+    kpi(fmtCount(d.visitors), "All Readers", "") +
     kpi(fmtCount(d.pageviews), "Page Views", "") +
     kpi(fmtDuration((d.dwell || {}).median_seconds), "Median Time on Page", "");
 
@@ -1140,8 +1141,8 @@ function trafficOverview(d) {
     '<div class="admin-section">This Window <span class="note">' +
     escapeHtml(fmtDay(d.from)) + " to " + escapeHtml(fmtDay(d.to)) + "</span></div>" +
     '<div class="kpi-row">' + kpis + "</div>" + leftOutNote(d) +
-    '<div class="admin-section">Daily Readers <span class="note">readers and ' +
-    "page views per day</span></div>" + chart +
+    '<div class="admin-section">Daily Readers <span class="note">engaged readers, all ' +
+    "readers and page views per day</span></div>" + chart +
     '<div class="admin-section">Most-Read Pages</div>' +
     trafficTable((d.top_pages || []).slice(0, TRAFFIC_TOP), "Page",
       { link: true, dwell: true, empty: "No page views recorded in this window." }) +
@@ -1416,8 +1417,10 @@ function leftOutNote(d) {
   var cloud = o.cloud_browsers ? " Of those, " + fmtCount(o.cloud_browsers) + " opened the page " +
     "in a real browser from a cloud network while signed out: some are people on a VPN, " +
     "some are scrapers." : "";
-  return '<p class="admin-page-sub">Real readers only. Left out of every figure on this ' +
-    "page: " + fmtCount(o.robot_requests) + " requests from robots, and " +
+  return '<p class="admin-page-sub">Engaged Readers kept a page open for ' +
+    fmtCount(d.engaged_seconds) + " seconds or more, or were signed in. All Readers adds " +
+    "visits that only loaded a page, and some of those are bots; every other figure on this " +
+    "page uses All Readers. Left out of both: " + fmtCount(o.robot_requests) + " requests from robots, and " +
     fmtCount(o.visits) + " visits that did not pass the reader checks. See Show calculation." + cloud + "</p>";
 }
 
@@ -1942,7 +1945,11 @@ function trafficOrgs(d) {
 
 function trafficCalc(d) {
   return '<details class="calc"><summary>Show calculation</summary><div class="calc-body">' +
-    "<p><strong>How readers qualify.</strong> A visitor counts when a reading report arrives " +
+    "<p><strong>Engaged Readers</strong> = readers who had one page visible for " +
+    fmtCount(d.engaged_seconds) + " seconds or more, by the page’s own closing report, or who " +
+    "were signed in. A reader whose browser never sends that report is missed, so the true " +
+    "number can be a little higher.</p>" +
+    "<p><strong>How All Readers qualify.</strong> A visitor counts when a reading report arrives " +
     "or a successful page request and a browser asset load share the same visitor ID that day. " +
     "Their network must be known and outside a cloud, " +
     "host or CDN — Amazon, Google, Microsoft, DigitalOcean, OVH, Hetzner, Tencent, " +
@@ -2016,10 +2023,12 @@ function trafficChartCfg(d) {
   var known = d.daily.filter(function (r) { return r.visitors !== null; }).length;
   return {
     series: [
-      { name: "Readers", slot: 1,
-        points: d.daily.map(function (r) { return [r.date, r.visitors]; }) },
+      { name: "Engaged Readers", slot: 1,
+        points: d.daily.map(function (r) { return [r.date, r.engaged]; }) },
       { name: "Page Views", slot: 2,
         points: d.daily.map(function (r) { return [r.date, r.pageviews]; }) },
+      { name: "All Readers", slot: 3,
+        points: d.daily.map(function (r) { return [r.date, r.visitors]; }) },
     ],
     dp: 0,
     yAxisDp: 0,
@@ -2119,9 +2128,10 @@ function trafficDrawChart(d) {
       "Plover Analytics — internal traffic",
       "Counted by the server from its own request log. Not an official statistic.",
       "Window: " + d.from + " to " + d.to,
-      "Readers: signed-in accounts or known non-hosting networks with a reading report or HTML and browser assets",
+      "Engaged readers: readers with one page visible for " + d.engaged_seconds + " seconds or more, or signed in",
+      "All readers: signed-in accounts or known non-hosting networks with a reading report or HTML and browser assets",
       "Excluded: known bots, fast signed-out crawls, Google renderers, our machines and console browsers",
-      "Readers = distinct address-and-browser hashes on that UTC day that pass the test above",
+      "All readers = distinct address-and-browser hashes on that UTC day that pass the test above",
       "The hash rotates daily by design, so days cannot be summed into a headcount",
       "Page views = successful page requests by those readers; assets and the admin console excluded",
       "An empty cell is a day before counting began, which is not the same as zero",

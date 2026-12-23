@@ -118,6 +118,11 @@ SESSION_GAP_SECONDS = 1800
 # flatter the median.
 MAX_DWELL_SECONDS = 3600
 
+# A reader is engaged once one page was visible this long, by the page's own
+# closing report, or when signed in. Loading a page and running its scripts is
+# something a scraper driving a browser does too; staying is much rarer.
+ENGAGED_SECONDS = 10
+
 # Batch size and age at which the buffer is written out.
 FLUSH_EVERY = 25
 FLUSH_SECONDS = 60
@@ -1205,7 +1210,7 @@ _DAYS = {}                 # "YYYY-MM-DD" -> that day's totals (_new_day)
 def _reader_totals():
     """What a day adds to the Traffic page. Real readers only (_is_reader)."""
     return {
-        "visitors": set(), "pageviews": 0,
+        "visitors": set(), "engaged": set(), "pageviews": 0,
         "pages": {}, "refs": {}, "sources": {}, "countries": {}, "networks": {},
         "direct": {"views": 0, "visitors": set()}, "direct_networks": {}, "direct_pages": {},
         "ask_hits": [], "ai_referred": {"views": 0, "visitors": set()},
@@ -1431,12 +1436,16 @@ def _fold_reader(d, event, at, browser_only=False):
     if kind == "dwell":
         seconds = event.get("seconds")
         if isinstance(seconds, (int, float)) and seconds > 0 and not event.get("early"):
+            if seconds >= ENGAGED_SECONDS:
+                d["engaged"].add(visitor)
             key = event.get("view") or ("%s|%s" % (visitor_of(event), at))
             held = d["dwell_views"].get(key)
             if not held or seconds > held[1]:
                 d["dwell_views"][key] = (event.get("path") or "/", seconds)
         return
     d["visitors"].add(visitor)
+    if event.get("member"):
+        d["engaged"].add(visitor)
     # Older records predate the in-page flag and cannot be told apart; they
     # are left out of the direct count rather than guessed at.
     knows_origin = "internal" in event
@@ -1580,10 +1589,15 @@ def _window_totals(start, today, wanted):
             d = _DAYS.get(day)
             if d is None:
                 continue
-            w["daily"][day] = {"visitors": set(d["visitors"]), "pageviews": d["pageviews"]}
+            # Never more than the readers: a report whose page view was never
+            # logged says somebody stayed, but not on what.
+            engaged = d["engaged"] & d["visitors"]
+            w["daily"][day] = {"visitors": set(d["visitors"]), "engaged": engaged,
+                               "pageviews": d["pageviews"]}
             for k in ("pageviews", "bots", "left_out", "cloud_browsers"):
                 w[k] += d[k]
             w["visitors"] |= d["visitors"]
+            w["engaged"] |= engaged
             for k in ("pages", "refs", "sources", "countries", "networks", "direct_networks", "direct_pages"):
                 for key, row in d[k].items():
                     _join(w[k].setdefault(key, {"views": 0, "visitors": set()}), row)
@@ -1647,11 +1661,12 @@ def summary(days=30, top=15):
         key = cursor.isoformat()
         bucket = daily.get(key)
         if began is None or key < began:
-            series.append({"date": key, "visitors": None, "pageviews": None})
+            series.append({"date": key, "visitors": None, "engaged": None, "pageviews": None})
         else:
             series.append({
                 "date": key,
                 "visitors": len(bucket["visitors"]) if bucket else 0,
+                "engaged": len(bucket["engaged"]) if bucket else 0,
                 "pageviews": bucket["pageviews"] if bucket else 0,
             })
         cursor += datetime.timedelta(days=1)
@@ -1718,6 +1733,9 @@ def summary(days=30, top=15):
         "counting_since": began,
         "pageviews": sum(d["pageviews"] or 0 for d in series),
         "visitors": len(w["visitors"]),
+        # Of those, the ones who stayed on a page or were signed in.
+        "engaged": len(w["engaged"]),
+        "engaged_seconds": ENGAGED_SECONDS,
         # What every figure here leaves out, so a small number can be read.
         "left_out": {"visits": w["left_out"], "robot_requests": w["bots"],
                      "cloud_browsers": w["cloud_browsers"]},

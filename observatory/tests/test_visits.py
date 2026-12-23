@@ -543,6 +543,28 @@ class DailyTotalsTest(unittest.TestCase):
         self.assertEqual(done["pageviews"], 4, "the finished line is read once, whole")
         self.same(done, self.fresh())
 
+    def test_engaged_readers_stayed_on_a_page_or_were_signed_in(self):
+        stay = visits.ENGAGED_SECONDS
+
+        def dwell(visitor, seconds, **extra):
+            return ("01:01:00Z", dict({"visitor": visitor, "kind": "dwell", "seconds": seconds,
+                                       "view": "%s-%s" % (visitor, seconds)}, **extra))
+        self.lines([("01:00:00Z", {"visitor": v}) for v in
+                    ("stayed", "glanced", "early", "assets")] +
+                   [("01:00:00Z", {"visitor": "member", "member": True}),
+                    ("01:00:00Z", {"visitor": "cloud", "network": "Huawei Cloud Service data center"}),
+                    ("01:00:30Z", {"visitor": "assets", "kind": "browser"}),
+                    dwell("stayed", 3), dwell("stayed", stay), dwell("glanced", stay - 1),
+                    dwell("early", stay + 5, early=True), dwell("no-page", stay + 5),
+                    dwell("cloud", 300, network="Huawei Cloud Service data center")])
+        got = visits.summary(30)
+        self.assertEqual((got["visitors"], got["engaged"]), (5, 2), "stayed and member")
+        self.assertEqual(got["daily"][-1]["engaged"], 2)
+        self.lines([dwell("glanced", stay + 1)])
+        again = visits.summary(30)
+        self.assertEqual((again["visitors"], again["engaged"]), (5, 3))
+        self.same(again, self.fresh())
+
     def test_a_rewritten_log_is_read_again_from_the_start(self):
         self.lines([("01:00:00Z", {"visitor": "a"}), ("02:00:00Z", {"visitor": "b"})] + self.read("a", "b"))
         self.assertEqual(visits.summary(30)["visitors"], 2)
