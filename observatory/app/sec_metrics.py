@@ -40,6 +40,7 @@ import threading
 
 from . import asof
 from . import sec_api
+from .build_once import building
 
 FORMULAS = {
     "roe_pct": ("net income ÷ average(stockholders' equity, opening and closing, from the same "
@@ -397,11 +398,16 @@ def all_rows(cur):
     if hit is not None:
         return hit
     from . import sec_shares
-    rows = sec_shares.merge_successors(_compute_all(cur))
-    with _LOCK:
-        if len(_CACHE) >= _CACHE_MAX:
-            _CACHE.clear()
-        _CACHE[key] = rows
+    with building(("sec_metrics", key)):
+        with _LOCK:
+            hit = _CACHE.get(key)      # built while this caller waited?
+        if hit is not None:
+            return hit
+        rows = sec_shares.merge_successors(_compute_all(cur))
+        with _LOCK:
+            if len(_CACHE) >= _CACHE_MAX:
+                _CACHE.clear()
+            _CACHE[key] = rows
     return rows
 
 

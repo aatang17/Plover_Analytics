@@ -244,7 +244,7 @@
       <tr><td>Company filings (EDINET)</td><td class="muted">Continuous; extraction runs nightly</td><td class="num">7 days</td></tr>
       <tr><td>Short positions (JPX)</td><td class="muted">Every business day; JPX keeps about twelve days and deletes the rest</td><td class="num">7 days</td></tr>
       <tr><td>Earnings releases (TDnet)</td><td class="muted">Every business day; TDnet keeps about a month and deletes the rest</td><td class="num">7 days</td></tr>
-      <tr><td>Margin balances (JPX)</td><td class="muted">Weekly, by application date; the long-run file lags the weekly release</td><td class="num">21 days</td></tr>
+      <tr><td>Margin balances (JPX)</td><td class="muted">Weekly, by application date; the newest weeks come from the single-week files</td><td class="num">21 days</td></tr>
       <tr><td>Investor-type flows (JPX)</td><td class="muted">Weekly, the Thursday after the week; only the current month stays online</td><td class="num">21 days</td></tr>
       <tr><td>US labour (unemployment, payrolls, JOLTS)</td><td class="muted">Monthly</td><td class="num">45 days</td></tr>
       <tr><td>Listed-issue classification (JPX)</td><td class="muted">Republished by Japan Exchange Group</td><td class="num">45 days</td></tr>
@@ -1225,6 +1225,11 @@
       <code>standardised = 自己 + standardised 委託</code> — after each week's three parts are
       checked against its published 合計. Weeks to 18 September 2026 are the published totals,
       read from the frozen workbooks (kept here in case JPX removes them).</li>
+      <li><b>The newest weeks come from the exchange's single-week files.</b> JPX rebuilds the
+      long-run table about once a month, so weeks it has not reached yet are read from the file
+      published for each week: the same balances for Tokyo and Nagoya, checked against their
+      published 合計 in the same way. When the long-run table reaches a week, it becomes the source
+      for that week.</li>
       <li><b>The two workbooks restate the same total, and disagree in two weeks out of 1,224.</b>
       At 2003-06-13 and 2004-03-12 the account file and the kind file print slightly different
       totals — at most 0.43%. Both are JPX's own figures; the account cut is the one stored, and

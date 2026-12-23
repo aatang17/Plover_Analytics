@@ -57,6 +57,39 @@ class HealthChecksTest(unittest.TestCase):
                     response = await render
         self.assertEqual(response.status_code, 200)
 
+    def test_other_pages_open_while_us_company_pages_wait(self):
+        self.portal.call(self.check_us_pages_queue_alone)
+
+    async def check_us_pages_queue_alone(self):
+        """2026-12-23: two US company pages, each waiting for the table of
+        every filer, held both render places and the front page hung."""
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = threading.Event()
+        inject = prerender.inject
+
+        def slow_us(html, page_name, **kwargs):
+            if page_name == "us-company.html":
+                loop.call_soon_threadsafe(started.set)
+                release.wait(10)
+            return inject(html, page_name, **kwargs)
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://testserver") as client:
+            with patch.object(prerender, "inject", slow_us):
+                waiting = [asyncio.create_task(client.get("/us-company.html?t=" + t))
+                           for t in ("AAPL", "MSFT", "NVDA")]
+                try:
+                    await asyncio.wait_for(started.wait(), timeout=3)
+                    await asyncio.sleep(0.1)
+                    page = await asyncio.wait_for(client.get("/privacy.html"), timeout=5)
+                    self.assertEqual(page.status_code, 200)
+                    self.assertFalse(any(t.done() for t in waiting))
+                finally:
+                    release.set()
+                    done = await asyncio.gather(*waiting)
+        self.assertEqual({r.status_code for r in done}, {200})
+
     def test_health_when_request_workers_are_busy(self):
         self.portal.call(self.check_busy_request_workers)
 

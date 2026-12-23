@@ -50,7 +50,8 @@ x-web: &web
     interval: 10s
     timeout: 6s
     retries: 3
-    start_period: 180s
+    # pages, then the US tables (app/main.py US_WARM_LIMIT, 240 s) before the port opens
+    start_period: 480s
 
 services:
   web:

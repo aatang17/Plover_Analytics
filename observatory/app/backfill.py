@@ -1107,6 +1107,14 @@ def refresh_us_sectors(max_age_days=7):
     except Exception:                                            # noqa: BLE001 — held by a writer: try next night
         return
     if newest and (datetime.date.today() - newest).days <= max_age_days:
+        # Not due. Say the refresh got here, or the watch reads a week between
+        # runs as "the extractor has stopped"; a failure stays on record.
+        from . import heartbeat
+        last = heartbeat.journal().get("us-sectors") or {}
+        if last.get("outcome") == "failed":
+            record_check("us-sectors", "failed", last.get("detail"))
+        else:
+            record_check("us-sectors", "unchanged", "holdings of %s are under a week old" % newest)
         return
     work = DATA_DIR / "sec.sectors.duckdb"
     if fresh_copy(LIVE_SEC, work) is None:

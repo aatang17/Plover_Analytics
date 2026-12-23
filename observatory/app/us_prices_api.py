@@ -21,6 +21,7 @@ import math
 from fastapi import APIRouter, HTTPException, Query
 
 from . import sec_api
+from .build_once import building
 
 router = APIRouter(prefix="/api/v1/us/prices", tags=["US prices"])
 
@@ -160,8 +161,15 @@ _EVENTS = {}
 
 
 def _events(cur):
+    if _EVENTS.get("v") == sec_api.file_version():
+        return _EVENTS
+    with building("us_prices.events"):
+        return _build_events(cur)
+
+
+def _build_events(cur):
     v = sec_api.file_version()
-    if _EVENTS.get("v") == v:
+    if _EVENTS.get("v") == v:          # built while this caller waited
         return _EVENTS
     rows = cur.execute("""
         WITH p AS (
@@ -316,8 +324,15 @@ def latest_closes(cur):
     and taken across a ticker change."""
     if not sec_api._has(cur, "us_px_daily"):
         return {}
+    if _LATEST.get("v") == sec_api.file_version() and _LATEST.get("rows"):
+        return _LATEST["rows"]
+    with building("us_prices.latest"):
+        return _build_latest_closes(cur)
+
+
+def _build_latest_closes(cur):
     v = sec_api.file_version()
-    if _LATEST.get("v") == v and _LATEST.get("rows"):
+    if _LATEST.get("v") == v and _LATEST.get("rows"):   # built while this caller waited
         return _LATEST["rows"]
     rows = cur.execute("""
         WITH last AS (

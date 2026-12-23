@@ -39,6 +39,7 @@ from fastapi import HTTPException
 from . import api as macro_api
 from . import asof
 from . import sec_13f_api, sec_api, sec_shares, sec_calendar_api, sec_insiders_api, sec_metrics, us_benchmarks, us_link, us_prices_api
+from .build_once import building
 from .tools import call_api
 
 _LOCK = threading.Lock()
@@ -119,11 +120,16 @@ def _memo(cur, key, build):
     v = sec_api.file_version()
     with _LOCK:
         hit = _MEMO.get(key)
+    if hit and hit[0] == v:
+        return hit[1]
+    with building(("stock_recipes", key)):
+        with _LOCK:
+            hit = _MEMO.get(key)       # built while this caller waited?
         if hit and hit[0] == v:
             return hit[1]
-    value = build(cur)
-    with _LOCK:
-        _MEMO[key] = (v, value)
+        value = build(cur)
+        with _LOCK:
+            _MEMO[key] = (v, value)
     return value
 
 
@@ -6091,6 +6097,21 @@ def catalogue():
 
 
 # ---- warm-up -------------------------------------------------------------------
+def warm_pages():
+    """The tables a US company's page reads: every filer's ratios, the names,
+    and what putting a price beside one company's ratios needs (the latest
+    closes, share counts, what institutions hold). app/main.py builds them
+    before a new copy takes readers: over a minute on the server (2026-12-23).
+    The question box's own tables are left to warm_once behind the open port."""
+    cur = sec_api._cur()
+    if not sec_api._has(cur, "sec_filings"):
+        return
+    rows = sec_metrics.all_rows(cur)
+    us_link.registrant_names(cur)
+    if rows:
+        sec_api._decorate(cur, [dict(rows[0])])
+
+
 # The first answer after a start, or after the nightly refresh swaps the SEC
 # database, would build every company's ratios, the price repairs and the name
 # indexes from cold: 11.6 s measured on 2026-10-19. A background thread builds

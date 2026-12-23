@@ -8,6 +8,7 @@ import hashlib
 import os
 import pathlib
 import threading
+import time
 from urllib.parse import parse_qs
 
 from anyio import CapacityLimiter, to_thread
@@ -18,7 +19,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import cache, db, env, prerender, visits
+from . import cache, db, entity_lead, env, prerender, visits
 
 # Before .api, which resolves the /ask provider from the environment.
 env.load()
@@ -117,6 +118,11 @@ class RevalidatedStatic(StaticFiles):
         # A cold company page reads the filings database. Limit concurrent
         # renders separately from the workers that serve API requests.
         self._render_limiter = CapacityLimiter(2)
+        # A US company's page states ratios that come from a table of every
+        # filer, rebuilt after a start and each night's data swap. It queues
+        # on its own: on 2026-12-23 two of these held both places above and
+        # the front page waited three minutes behind them.
+        self._us_render_limiter = CapacityLimiter(1)
 
     async def get_response(self, path, scope):
         # A company's Price and Insiders and holders tabs were the front page
@@ -135,8 +141,9 @@ class RevalidatedStatic(StaticFiles):
             return response
         # File reads and database queries must leave the event loop free to
         # answer health checks, even when a render takes several seconds.
+        us = os.path.basename(str(source_path)) in entity_lead.US_LEAD_PAGES
         return await to_thread.run_sync(self._prerendered, response, scope, source_path,
-                                        limiter=self._render_limiter)
+                                        limiter=self._us_render_limiter if us else self._render_limiter)
 
     @staticmethod
     def _prerendered(response, scope, source_path):
@@ -192,6 +199,11 @@ async def lifespan(app):
     # downtime.
     if os.environ.get("WARM_PAGES", "").strip().lower() in ("1", "true", "yes", "on"):
         await cache.warm(app, ["/"] + sorted("/" + p.name for p in WEB_DIR.glob("*.html")))
+        # The tables every US company page reads. Built after the
+        # port opened, they left readers waiting (2026-12-23); here the
+        # previous copy is still serving. Past the limit the port opens anyway
+        # and the build finishes behind it.
+        await _warm_us_tables()
     # The series search reads every dataset's series list; load them once in
     # the background, after the port is open, so boot is not held up.
     threading.Thread(target=tools_v2.warm_search, name="warm-search", daemon=True).start()
@@ -231,6 +243,33 @@ async def lifespan(app):
             with contextlib.suppress(asyncio.CancelledError):
                 await t
         cache.remember(WARM_KEYS)
+
+
+US_WARM_LIMIT = 240   # seconds; deploy/docker-compose.yml start_period allows for it
+
+
+async def _warm_us_tables():
+    from . import stock_recipes
+    began = time.monotonic()
+    done = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def build():
+        try:
+            stock_recipes.warm_pages()
+        except Exception as exc:  # noqa: BLE001 — a warm-up never stops the server
+            print("warm-up: US tables not built: %s" % exc, flush=True)
+        finally:
+            with contextlib.suppress(RuntimeError):   # the server has already gone
+                loop.call_soon_threadsafe(done.set)
+
+    # a daemon thread, so one still building never holds up a shutdown
+    threading.Thread(target=build, name="warm-us-first", daemon=True).start()
+    try:
+        await asyncio.wait_for(done.wait(), timeout=US_WARM_LIMIT)
+        print("warm-up: US tables ready in %.0f s" % (time.monotonic() - began), flush=True)
+    except asyncio.TimeoutError:
+        print("warm-up: US tables still building after %d s; opening" % US_WARM_LIMIT, flush=True)
 
 
 async def _warm_when_released(app, paths):

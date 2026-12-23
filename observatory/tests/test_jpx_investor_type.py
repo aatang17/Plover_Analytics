@@ -75,6 +75,16 @@ class WeeklyWorkbook(unittest.TestCase):
         with self.assertRaises(a.ValidationError):
             a._read_week_book(self.book, datetime.date(2026, 11, 2), FIXTURE.name)
 
+    def test_a_week_across_a_month_end_may_carry_either_month(self):
+        # 30 November to 4 December 2026, which JPX stamps 2026121. Refused
+        # until 2026-12-23, so three weeks of files published nothing.
+        name = "jpx_stock_1_w_20261130_20261204.xlsx"
+        book = xlsx.sheets((FIXTURE.parent / name).read_bytes())
+        got = a._read_week_book(book, datetime.date(2026, 11, 30), name)
+        self.assertIn((datetime.date(2026, 11, 30), "prime", "total", "sales", "value"), got)
+        with self.assertRaises(a.ValidationError):     # a week with no December day
+            a._read_week_book(book, datetime.date(2026, 11, 23), name)
+
     def test_a_moved_column_is_caught_by_the_printed_balance(self):
         book = xlsx.sheets(FIXTURE.read_bytes())
         grid = list(book.values())[0]

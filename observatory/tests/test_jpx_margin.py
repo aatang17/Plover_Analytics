@@ -5,7 +5,9 @@ publishes from 25 September 2026 is read by its stacked headers with the two
 summed series built from checked parts. No network, no data/ files."""
 import datetime
 import pathlib
+import tempfile
 import unittest
+from unittest.mock import patch
 
 from app.adapters import jpx_margin as a
 from app.adapters import xlsx
@@ -72,6 +74,57 @@ class CombinedTable(unittest.TestCase):
         with self.assertRaises(a.ValidationError) as ctx:
             a._read_combined(grid)
         self.assertIn(u"合計", str(ctx.exception))
+
+
+WEEK_FIXTURE = ROOT / "tests" / "fixtures" / "jpx_margin_week_20261127.xlsx"
+WEEKLY = "".join('<a href="/x-att/%s_mtcurrent.%s">f</a>' % (d, e)
+                 for d in ("20261127", "20261120") for e in ("xlsx", "pdf"))
+
+
+class WeeklyFile(unittest.TestCase):
+    def grid(self):
+        return list(xlsx.sheets(WEEK_FIXTURE.read_bytes()).values())[0]
+
+    def test_the_weekly_page_is_not_the_history_page(self):
+        self.assertTrue(a.weekly_page(INDEX).endswith("/margin/04.html"))
+        self.assertEqual(sorted(a.weekly_urls(WEEKLY, a.WEEKLY_PAGE)),
+                         [datetime.date(2026, 11, 20), datetime.date(2026, 11, 27)])
+        with self.assertRaises(a.ValidationError):
+            a.weekly_urls("<p>moved</p>", a.WEEKLY_PAGE)
+
+    def test_figures_are_the_long_run_files_own(self):
+        # the row for 2026-11-27 in JPX's long-run file of 1 December 2026
+        got, week = a._read_week(self.grid(), "week-20261127"), datetime.date(2026, 11, 27)
+        for code, value in (("proprietary.sales.shares", 85426.0), ("proprietary.purchases.value", 2029.0),
+                            ("negotiable.purchases.shares", 1766931.0), ("total.sales.value", 669878.0),
+                            ("total.purchases.shares", 3264324.0),
+                            ("customer.sales.shares", 177286.0 + 89163.0),
+                            ("standardized.purchases.value", 2029.0 + 2832092.0)):
+            self.assertEqual(got[code], {week: value}, code)
+        self.assertEqual(len(got), 20)
+
+    def test_a_file_for_another_week_or_with_a_wrong_figure_is_refused(self):
+        with self.assertRaises(a.ValidationError):
+            a._read_week(self.grid(), "week-20261204")
+        grid = self.grid()
+        row = [r for r in grid if a._first_token(xlsx.cell_text(grid[r].get("B"))) == u"信用取引残高合計"][0]
+        grid[row]["E"] = (u"999999", False)
+        with self.assertRaises(a.ValidationError):
+            a._read_week(grid, "week-20261127")
+
+    def test_only_weeks_the_long_run_file_lacks_are_added_and_they_are_kept(self):
+        combined, week = FIXTURE.read_bytes(), WEEK_FIXTURE.read_bytes()
+        with tempfile.TemporaryDirectory() as d, patch.object(a, "_cache_dir", lambda: d):
+            def fetch(page):
+                return lambda u: page.encode() if u.endswith(".html") else week
+            one = WEEKLY.replace("20261120", "20261023")     # the long-run fixture reaches 30 October
+            with patch.object(a.boj_ts, "fetch_bytes", fetch(one)):
+                got = a._later_weeks(combined, a.WEEKLY_PAGE)
+            self.assertEqual([b["week"] for b in got], ["2026-11-27"])
+            # the week leaves the page: the kept copy still supplies it
+            with patch.object(a.boj_ts, "fetch_bytes", fetch(one.replace("20261127", "20261016"))):
+                kept = a._later_weeks(combined, a.WEEKLY_PAGE)
+            self.assertEqual([b["b64"] for b in kept], [b["b64"] for b in got])
 
 
 if __name__ == "__main__":

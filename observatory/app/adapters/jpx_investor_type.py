@@ -524,6 +524,7 @@ def _read_week_book(book, named, filename):
     (SUMMED_RULES).
     """
     start = named - datetime.timedelta(days=named.weekday())
+    months = {(d.year, d.month) for d in (start + datetime.timedelta(days=i) for i in range(5))}
     if len(book) != 1:
         raise ValidationError("%s has %d sheets; the weekly file has one" % (filename, len(book)))
     grid = list(book.values())[0]
@@ -550,10 +551,13 @@ def _read_week_book(book, named, filename):
         if kind is None or market is None:
             continue
         # 2026103 = 2026, October, 3rd week: the file's own word on which
-        # month it belongs to, checked against the dates in its name
+        # month it belongs to, checked against the dates in its name. A week
+        # that crosses a month end may carry either month: JPX stamps
+        # 28 September to 2 October as September's fifth week and 30 November
+        # to 4 December as December's first.
         stamp = _squash(xls.cell_text(cells.get("A")) if "A" in cells else "")
         if stamp and not (stamp[:4].isdigit() and stamp[4:-1].isdigit()
-                          and int(stamp[:4]) == named.year and int(stamp[4:-1]) == named.month):
+                          and (int(stamp[:4]), int(stamp[4:-1])) in months):
             raise ValidationError(
                 "%s row %d says %r but the file is named for the week of %s" % (filename, r, stamp, named))
         got = {}

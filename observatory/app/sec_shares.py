@@ -39,6 +39,7 @@ import re
 import threading
 
 from . import asof
+from .build_once import building
 
 # Old filer CIK -> the holding company that replaced it on the exchange.
 SUCCESSORS = {
@@ -698,10 +699,20 @@ def institutional_value(cur):
     """{cik: value of its shares the 13F filers reported holding in the latest
     window}, with a manager whose implied price is twenty times off the
     others' (a units slip) left out; memoised per database version."""
-    from . import sec_api, us_link
+    from . import sec_api
     key = sec_api.file_version()
     with _LOCK:
         hit = _HOLDERS_MEMO.get(key)
+    if hit is not None:
+        return hit
+    with building(("institutional_value", key)):
+        return _build_institutional_value(cur, key)
+
+
+def _build_institutional_value(cur, key):
+    from . import us_link
+    with _LOCK:
+        hit = _HOLDERS_MEMO.get(key)   # built while this caller waited?
     if hit is not None:
         return hit
     out = {}

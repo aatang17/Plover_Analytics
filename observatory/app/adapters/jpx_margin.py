@@ -61,6 +61,14 @@ until 2026-09-18; from 2026-09-25 they are added here from its own figures
 the methodology page says so. The old files are read from the page while
 JPX leaves them there and from a copy kept under data/raw/ once it does not.
 
+**The long-run file lags; the weekly files fill the gap.** JPX rebuilds that
+third workbook about once a month (6 November, then 1 December 2026), while
+its 信用取引現在高 page carries each of the last five weeks as a file of its own.
+Weeks later than the long-run file's last one are read from those: same
+figures, one week to a sheet, 二市場 (Tokyo and Nagoya) columns, each checked
+against its published 合計. Once the long-run file reaches a week it is the
+source for it again.
+
 Not ingested here: the per-issue weekly balances (銘柄別信用取引週末残高), which
 are published as a separate per-issue table, and the daily balances for the
 日々公表銘柄 watchlist. Both are per-company data and belong with the equity
@@ -98,6 +106,17 @@ _TITLE = re.compile(r"<title>(.*?)</title>", re.I | re.S)
 # Each workbook is told apart by what it is, never by its file name (an opaque
 # CMS id) or its position on the page.
 LAYOUT_ACCOUNT, LAYOUT_KIND, LAYOUT_COMBINED = "account", "kind", "combined"
+LAYOUT_WEEK = "week"                    # one week's file; there may be several
+WEEKLY_PAGE_NAME = u"信用取引現在高"
+WEEKLY_PAGE = "https://www.jpx.co.jp/markets/statistics-equities/margin/04.html"
+_WEEK_FILE = re.compile(r"/(\d{8})_mtcurrent\.xlsx?$", re.I)
+# A weekly file's rows, by the words in its first two columns.
+WEEK_ROWS = {
+    (u"制度信用取引残高", u"自己"): "proprietary",
+    (u"制度信用取引残高", u"委託"): "std-customer",
+    (u"一般信用取引残高", u"委託"): "negotiable",
+    (u"信用取引残高合計", u""): "total",
+}
 CACHE_DIR_NAME = "jpx-margin-books"
 # The combined file's columns, found by their stacked header labels (filled
 # across merged cells), never by letter.
@@ -243,6 +262,27 @@ def workbook_urls(html, page_url):
     return out
 
 
+def weekly_page(index_html, index_url=INDEX):
+    u"""The page of single-week files: the link that says exactly 信用取引現在高."""
+    for href, text in _PAGE_LINK.findall(index_html or ""):
+        if _squash(_TAG.sub("", text)) == WEEKLY_PAGE_NAME:
+            return urllib.parse.urljoin(index_url, href)
+    return WEEKLY_PAGE
+
+
+def weekly_urls(html, page_url):
+    u"""{application date: address} of every single-week workbook on the page."""
+    out = {}
+    for href in _ANCHOR.findall(html):
+        m = _WEEK_FILE.search(href)
+        if m:
+            out[datetime.datetime.strptime(m.group(1), "%Y%m%d").date()] = \
+                urllib.parse.urljoin(page_url, href)
+    if not out:
+        raise ValidationError("no weekly workbooks linked from %s — the layout changed" % page_url)
+    return out
+
+
 def _book(raw):
     u"""{sheet name: grid} whichever of .xls / .xlsx the bytes are."""
     return xlsx.sheets(raw) if raw[:2] == b"PK" else xls.sheets(raw)
@@ -296,6 +336,20 @@ def _store(layout, raw):
         pass
 
 
+def _stored_weeks():
+    u"""{application date: layout name} of the single-week files kept."""
+    out = {}
+    try:
+        names = os.listdir(_cache_dir())
+    except OSError:
+        return out
+    for name in names:
+        m = re.match(r"^week-(\d{8})\.book$", name)
+        if m:
+            out[datetime.datetime.strptime(m.group(1), "%Y%m%d").date()] = name[:-len(".book")]
+    return out
+
+
 def _stored(layout):
     try:
         with open(_cache_path(layout), "rb") as fh:
@@ -304,11 +358,37 @@ def _stored(layout):
         return None
 
 
+def _later_weeks(combined_raw, page):
+    u"""The single-week files for weeks the long-run file has not reached, as
+    envelope entries. A week that has left the page comes from the copy kept,
+    so a week once published never drops out of the next release."""
+    table = _read_combined(list(_book(combined_raw).values())[0])
+    reached = max(max(weeks) for weeks in table.values())
+    live = weekly_urls(boj_ts.fetch_bytes(page).decode("utf-8", "replace"), page)
+    out = []
+    kept = _stored_weeks()
+    for week in sorted(w for w in set(live) | set(kept) if w > reached):
+        name = "week-%s" % week.strftime("%Y%m%d")
+        if week in live:
+            raw = boj_ts.fetch_bytes(live[week])
+            _read_week(list(_book(raw).values())[0], name)   # readable before it is kept
+            _store(name, raw)
+        else:
+            raw = _stored(name)
+            if raw is None:
+                raise ValidationError("the kept copy of %s could not be read" % name)
+        out.append({"url": live.get(week, "cached:%s" % name), "layout": LAYOUT_WEEK,
+                    "week": week.isoformat(), "b64": base64.b64encode(raw).decode("ascii")})
+    return out
+
+
 def fetch():
     u"""Every workbook on the 過去推移表 page, verbatim, each labelled with the
     table it is; a frozen table no longer on the page comes from the copy kept."""
+    index = ""
     try:
-        page = history_page(boj_ts.fetch_bytes(INDEX).decode("utf-8", "replace"))
+        index = boj_ts.fetch_bytes(INDEX).decode("utf-8", "replace")
+        page = history_page(index)
     except Exception:                                        # noqa: BLE001
         page = PAGE
     html = boj_ts.fetch_bytes(page).decode("utf-8", "replace")
@@ -338,6 +418,8 @@ def fetch():
                     "history before 2026-09-25 cannot be rebuilt" % (layout, page))
             books.append({"url": "cached:%s" % layout, "layout": layout,
                           "b64": base64.b64encode(raw).decode("ascii")})
+        combined = [b for b in books if b["layout"] == LAYOUT_COMBINED][0]
+        books += _later_weeks(base64.b64decode(combined["b64"]), weekly_page(index))
     missing = {LAYOUT_ACCOUNT, LAYOUT_KIND} - {b["layout"] for b in books}
     if missing:
         raise ValidationError(
@@ -375,11 +457,19 @@ def _week(text):
     return EPOCH + datetime.timedelta(days=serial)
 
 
+def _serial_date(text):
+    u"""A date cell of an .xlsx, which holds the day number as '46374.0'."""
+    text = (text or "").strip()
+    return _week(text[:-2] if text.endswith(".0") else text)
+
+
 def _grids(books):
     u"""{layout: grid} for every table in the envelope. Envelopes written before
     the layout label existed are told apart the same way fetch() tells them."""
     out = {}
     for book in books:
+        if book.get("layout") == LAYOUT_WEEK:
+            continue                         # read one by one in parse()
         try:
             sheets = _book(base64.b64decode(book["b64"]))
         except Exception as exc:                                 # noqa: BLE001
@@ -481,6 +571,12 @@ def _read_combined(grid):
             values.setdefault("%s.%s" % (code, measure), {})[period] = number
     if not values:
         raise ValidationError("the combined table carried no dated rows")
+    return _checked_and_summed(values)
+
+
+def _checked_and_summed(values):
+    u"""The published parts checked against the published 合計, then the two
+    summed series added and the part that is not a series dropped."""
     for side in ("sales", "purchases"):
         for measure in (SHARES, VALUE):
             total = values.get("total.%s.%s" % (side, measure), {})
@@ -504,6 +600,61 @@ def _read_combined(grid):
     for code in [c for c in values if c.startswith("std-customer.")]:
         values.pop(code)                     # a part, not a series kept
     return values
+
+
+def _read_week(grid, name):
+    u"""One single-week file -> the same shape as _read_combined, one period.
+
+    The 二市場 columns are found by their header and the rows by their labels;
+    a merged label holds for the rows below it until the next. The sheet's own
+    date must be the one in its file name.
+    """
+    def cell(row, col):
+        return xls.cell_text(grid[row].get(col)) if row in grid and col in grid[row] else ""
+
+    named = datetime.datetime.strptime(name[-8:], "%Y%m%d").date()
+    rows = sorted(grid)
+    dated = [d for d in (_serial_date(cell(r, "B")) for r in rows[:2]) if d]
+    if not dated or any(d != named for d in dated):
+        raise ValidationError("%s says it is for %s" % (name, ", ".join(map(str, dated)) or "no date"))
+    head = next((r for r in rows[:12] if any(_squash(cell(r, c)).startswith(u"二市場") for c in grid[r])), None)
+    if head is None:
+        raise ValidationError("%s has no 二市場 header" % name)
+    markets = _fill_across(grid, head)
+    columns = {}
+    for col in grid.get(head + 1, {}):
+        label = _squash(cell(head + 1, col))
+        side = "sales" if label.startswith(u"売残高") else "purchases" if label.startswith(u"買残高") else None
+        if side and _label_at(markets, col).startswith(u"二市場"):
+            columns[col] = side
+    if sorted(columns.values()) != ["purchases", "sales"]:
+        raise ValidationError("%s: the 二市場 columns moved (found %r)" % (name, columns))
+    values, block, account = {}, "", ""
+    for row in rows:
+        if row <= head + 1:
+            continue
+        first = _first_token(cell(row, "B"))
+        if first:
+            block, account = first, ""
+        account = _first_token(cell(row, "C")) or account
+        code = WEEK_ROWS.get((block, account))
+        unit = cell(row, "D")
+        measure = SHARES if unit.startswith(u"株数") else VALUE if unit.startswith(u"金額") else None
+        if code is None or measure is None:
+            continue
+        for col, side in columns.items():
+            number = _number(cell(row, col))
+            if number is None:
+                continue
+            key = "%s.%s.%s" % (code, side, measure)
+            if key in values:
+                raise ValidationError("%s carries %s twice" % (name, key))
+            values[key] = {named: number}
+    want = {"%s.%s.%s" % (c, side, m) for c in WEEK_ROWS.values()
+            for side in ("sales", "purchases") for m in (SHARES, VALUE)}
+    if set(values) != want:
+        raise ValidationError("%s is missing %s" % (name, sorted(want - set(values))))
+    return _checked_and_summed(values)
 
 
 def _read(grid, columns, label_prefix):
@@ -551,7 +702,16 @@ def parse(raw):
     if LAYOUT_COMBINED in grids:
         # the weeks since the long-run tables were frozen: a week in both
         # eras must agree, as the two old workbooks had to
-        for code, weeks in _read_combined(grids[LAYOUT_COMBINED]).items():
+        recent = _read_combined(grids[LAYOUT_COMBINED])
+        reached = max(max(weeks) for weeks in recent.values())
+        for book in books:
+            if book.get("layout") != LAYOUT_WEEK or book["week"] <= reached.isoformat():
+                continue
+            name = "week-%s" % book["week"].replace("-", "")
+            grid = list(_book(base64.b64decode(book["b64"])).values())[0]
+            for code, weeks in _read_week(grid, name).items():
+                recent[code].update(weeks)
+        for code, weeks in recent.items():
             target = account_values if code.split(".")[0] in ("customer", "proprietary", "total") \
                 else kind_values
             held = target.setdefault(code, {})

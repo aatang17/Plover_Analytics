@@ -28,6 +28,7 @@ import re
 import threading
 
 from . import sec_api
+from .build_once import building
 
 _LOCK = threading.Lock()
 _MEMO = {}
@@ -261,11 +262,16 @@ def _memo(cur, key, build):
     v = _version()
     with _LOCK:
         hit = _MEMO.get(key)
+    if hit and hit[0] == v:
+        return hit[1]
+    with building(("us_link", key)):
+        with _LOCK:
+            hit = _MEMO.get(key)       # built while this caller waited?
         if hit and hit[0] == v:
             return hit[1]
-    value = build(cur)
-    with _LOCK:
-        _MEMO[key] = (v, value)
+        value = build(cur)
+        with _LOCK:
+            _MEMO[key] = (v, value)
     return value
 
 

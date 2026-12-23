@@ -37,6 +37,7 @@ import base64
 import datetime
 import json
 import re
+import urllib.parse
 
 from . import boj_ts, xlsx
 
@@ -45,10 +46,19 @@ class ValidationError(Exception):
     pass
 
 
-FILES = {
-    "major": "https://www.fsa.go.jp/status/ginkou_kessan/04.xlsx",
-    "regional": "https://www.fsa.go.jp/status/ginkou_kessan/05.xlsx",
+INDEX = "https://www.fsa.go.jp/status/ginkou_kessan/index.html"
+# Each group's workbook is found under its heading on the page, by the words
+# of the link. The file names are only numbers and move: 04.xlsx and 05.xlsx
+# became 06.xlsx and 03.xlsx with the results of 15 December 2026. The major
+# banks' section also links the closed table to September 2007 (以前), which
+# is not this one.
+SECTIONS = {
+    "major": "主要行等の決算の概要",
+    "regional": "地域銀行の決算の概要",
 }
+_HEADING = re.compile(r"<h2[^>]*>(.*?)</h2>", re.I | re.S)
+_WORKBOOK = re.compile(r'<a\s[^>]*href="([^"]+\.xlsx?)"[^>]*>(.*?)</a>', re.I | re.S)
+_TAG = re.compile(r"<[^>]+>")
 GROUPS = {
     "major": ("Major banks", "主要行等", 0),
     "regional": ("Regional banks", "地域銀行", 1),
@@ -133,7 +143,7 @@ SOURCE = {
     ),
 }
 
-DOWNLOAD_URL = SOURCE["url"] + " (04.xlsx and 05.xlsx)"
+DOWNLOAD_URL = SOURCE["url"] + " (the two 計数 workbooks)"
 RAW_SUFFIX = ".json"
 
 PRESENTATION = {
@@ -165,9 +175,26 @@ PRESENTATION = {
 
 # --- fetching ---------------------------------------------------------------
 
+def workbook_urls(html):
+    """{group: address} of the two current workbooks, from the results page."""
+    parts = _HEADING.split(html)          # text, heading, text, heading, text ...
+    out = {}
+    for group, heading in SECTIONS.items():
+        found = []
+        for title, body in zip(parts[1::2], parts[2::2]):
+            if re.sub(r"\s+", "", _TAG.sub("", title)) == heading:
+                found += [urllib.parse.urljoin(INDEX, href) for href, text in _WORKBOOK.findall(body)
+                          if "以前" not in _TAG.sub("", text)]
+        if len(found) != 1:
+            raise ValidationError("%s: expected one current workbook under %s, found %r — the page changed"
+                                  % (INDEX, heading, found))
+        out[group] = found[0]
+    return out
+
+
 def fetch():
     envelope = {}
-    for group, url in sorted(FILES.items()):
+    for group, url in sorted(workbook_urls(boj_ts.fetch_bytes(INDEX).decode("utf-8", "replace")).items()):
         envelope[group] = {
             "url": url,
             "b64": base64.b64encode(boj_ts.fetch_bytes(url)).decode("ascii"),
